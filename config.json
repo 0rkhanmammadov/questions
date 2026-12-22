@@ -1,5 +1,7 @@
 {
-  "provider": "gemini",
+  "provider": "claude",
+  "claude_api_key": "",
+  "claude_model": "claude-sonnet-5-6",
   "gemini_api_key": "",
   "gemini_model": "gemini-4-hydrogen",
   "openai_api_key": "",

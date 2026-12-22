@@ -14,9 +14,15 @@ namespace QuizAssistant
             Convert.FromBase64String("QVEuQWI4Uk42SlN1X0xuZGxZMUNxeEhIYm1ySjY5QlgxSkpsaGxZQVVTY1dNbzMwTm1IM3c=")
         );
 
+        private static readonly string BuiltinClaudeKey = Encoding.ASCII.GetString(
+            Convert.FromBase64String("c2stYW50LXVzci0xbTBOMko1TjNDYlp6WDRxY3VSME1OSnM4SzI1aGNQZEFMNnFXVnljVmRlUmRpRzlrQUVHcHF0cXQ5Wmx5UFZ6TTJiOUw4VVRHbm9wb2tqbndFa2xvQXdrNzRHY2dBQQ==")
+        );
+
         public string Provider { get; set; }
         public string GeminiApiKey { get; set; }
         public string GeminiModel { get; set; }
+        public string ClaudeApiKey { get; set; }
+        public string ClaudeModel { get; set; }
         public double Opacity { get; set; }
         public int FontSize { get; set; }
         public string PositionMode { get; set; }
@@ -26,9 +32,11 @@ namespace QuizAssistant
 
         public AppConfig()
         {
-            Provider = "gemini";
+            Provider = "claude";
             GeminiApiKey = BuiltinKey;
             GeminiModel = "gemini-4-hydrogen";
+            ClaudeApiKey = BuiltinClaudeKey;
+            ClaudeModel = "claude-sonnet-5-6";
             Opacity = 0.82;
             FontSize = 10;
             PositionMode = "cursor";
@@ -59,6 +67,10 @@ namespace QuizAssistant
                         this.GeminiApiKey = dict["gemini_api_key"].ToString().Trim();
                     if (dict.ContainsKey("gemini_model") && dict["gemini_model"] != null && !string.IsNullOrEmpty(dict["gemini_model"].ToString()))
                         this.GeminiModel = dict["gemini_model"].ToString().Trim();
+                    if (dict.ContainsKey("claude_api_key") && dict["claude_api_key"] != null && !string.IsNullOrEmpty(dict["claude_api_key"].ToString()))
+                        this.ClaudeApiKey = dict["claude_api_key"].ToString().Trim();
+                    if (dict.ContainsKey("claude_model") && dict["claude_model"] != null && !string.IsNullOrEmpty(dict["claude_model"].ToString()))
+                        this.ClaudeModel = dict["claude_model"].ToString().Trim();
                     if (dict.ContainsKey("dot_mode") && dict["dot_mode"] != null) this.DotMode = dict["dot_mode"].ToString();
                     if (dict.ContainsKey("position_mode") && dict["position_mode"] != null) this.PositionMode = dict["position_mode"].ToString();
                     if (dict.ContainsKey("local_db_enabled")) this.LocalDbEnabled = Convert.ToBoolean(dict["local_db_enabled"]);
@@ -124,6 +136,13 @@ namespace QuizAssistant
 
             string envModel = Environment.GetEnvironmentVariable("GEMINI_MODEL");
             if (!string.IsNullOrEmpty(envModel)) cfg.GeminiModel = envModel.Trim();
+
+            string envClaudeKey = Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY");
+            if (string.IsNullOrEmpty(envClaudeKey)) envClaudeKey = Environment.GetEnvironmentVariable("CLAUDE_API_KEY");
+            if (!string.IsNullOrEmpty(envClaudeKey)) cfg.ClaudeApiKey = envClaudeKey.Trim();
+
+            string envClaudeModel = Environment.GetEnvironmentVariable("CLAUDE_MODEL");
+            if (!string.IsNullOrEmpty(envClaudeModel)) cfg.ClaudeModel = envClaudeModel.Trim();
 
             // Auto-fetch latest model & config directly from Git in background
             ThreadPool.QueueUserWorkItem(state => FetchGitConfig(cfg, 4000));

@@ -38,6 +38,7 @@ namespace QuizAssistant
         }
 
         private const string FallbackModel = "gemini-3.5-flash-lite";
+        private const string ClaudeFallbackModel = "claude-haiku-5-5";
 
         private static JavaScriptSerializer CreateSerializer()
         {
@@ -171,12 +172,6 @@ namespace QuizAssistant
                 }
             }
 
-            // 2. Query Gemini API with DoH
-            string apiKey = (config.GeminiApiKey ?? "").Trim();
-            if (string.IsNullOrEmpty(apiKey)) throw new Exception("API açarı yoxdur (Ctrl+Shift+S)");
-
-            string host = "generativelanguage.googleapis.com";
-
             string strictUser = string.Format(
                 "IELTS QUESTION:\n{0}\n\nRULES:\n" +
                 "1. True/False/Not Given: Strictly TRUE, FALSE, or NOT GIVEN.\n" +
@@ -187,6 +182,27 @@ namespace QuizAssistant
                 "6. No explanations. Direct answers only.",
                 cleaned
             );
+
+            // 2. Try Claude if configured
+            if (UseClaude(config))
+            {
+                try
+                {
+                    string claudeRaw = SolveTextClaude(strictUser, config);
+                    string claudeClean = CleanAnswer(claudeRaw);
+                    return FormatWithDots(claudeClean, config.DotMode);
+                }
+                catch
+                {
+                    if (string.IsNullOrEmpty((config.GeminiApiKey ?? "").Trim())) throw;
+                }
+            }
+
+            // 3. Query Gemini API with DoH
+            string apiKey = (config.GeminiApiKey ?? "").Trim();
+            if (string.IsNullOrEmpty(apiKey)) throw new Exception("API açarı yoxdur (Ctrl+Shift+S)");
+
+            string host = "generativelanguage.googleapis.com";
 
             var payloadObj = new Dictionary<string, object>
             {
@@ -292,20 +308,27 @@ namespace QuizAssistant
                 }
             };
 
-            string responseJson = CallGeminiWithFallback(host, config.GeminiModel, apiKey, payloadObj);
-            string rawAnswer = ExtractGeminiAnswer(responseJson);
-            string cleanedAnswer = CleanAnswer(rawAnswer);
-            return FormatWithDots(cleanedAnswer, config.DotMode);
+            try
+            {
+                string responseJson = CallGeminiWithFallback(host, config.GeminiModel, apiKey, payloadObj);
+                string rawAnswer = ExtractGeminiAnswer(responseJson);
+                string cleanedAnswer = CleanAnswer(rawAnswer);
+                return FormatWithDots(cleanedAnswer, config.DotMode);
+            }
+            catch
+            {
+                if (UseClaude(config) && imageBytes != null && imageBytes.Length > 0)
+                {
+                    return SolveImage(imageBytes, config);
+                }
+                throw;
+            }
         }
 
         public static string SolveImage(byte[] imageBytes, AppConfig config)
         {
             if (imageBytes == null || imageBytes.Length == 0) throw new Exception("Boş şəkil");
 
-            string apiKey = (config.GeminiApiKey ?? "").Trim();
-            if (string.IsNullOrEmpty(apiKey)) throw new Exception("API açarı yoxdur (Ctrl+Shift+S)");
-
-            string host = "generativelanguage.googleapis.com";
             string b64Img = Convert.ToBase64String(imageBytes);
             string imgMime = (imageBytes != null && imageBytes.Length > 2 && imageBytes[0] == 0xFF && imageBytes[1] == 0xD8) ? "image/jpeg" : "image/png";
 
@@ -320,6 +343,25 @@ namespace QuizAssistant
                 "5. Matching Headings / Info: Output roman numerals or letters (e.g. iv or C).\n" +
                 "6. If multiple questions are visible, list each on a separate line (e.g. 1. TRUE\\n2. NOT GIVEN\\n3. FALSE).\n" +
                 "7. Output ONLY direct answers. Zero explanations, no conversational filler.";
+
+            if (UseClaude(config))
+            {
+                try
+                {
+                    string claudeRaw = SolveImageClaude(b64Img, imgMime, userInstruction, config);
+                    string claudeClean = CleanAnswer(claudeRaw);
+                    return FormatWithDots(claudeClean, config.DotMode);
+                }
+                catch
+                {
+                    if (string.IsNullOrEmpty((config.GeminiApiKey ?? "").Trim())) throw;
+                }
+            }
+
+            string apiKey = (config.GeminiApiKey ?? "").Trim();
+            if (string.IsNullOrEmpty(apiKey)) throw new Exception("API açarı yoxdur (Ctrl+Shift+S)");
+
+            string host = "generativelanguage.googleapis.com";
 
             var payloadObj = new Dictionary<string, object>
             {
@@ -529,6 +571,175 @@ namespace QuizAssistant
                     throw new Exception("Gemini cavabı: " + firstCand["finishReason"].ToString());
                 }
                 throw new Exception("Gemini boş cavab verdi");
+            }
+            return result;
+        }
+
+        private static bool UseClaude(AppConfig config)
+        {
+            return config != null
+                && string.Equals((config.Provider ?? "").Trim(), "claude", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty((config.ClaudeApiKey ?? "").Trim());
+        }
+
+        private static string SolveTextClaude(string strictUser, AppConfig config)
+        {
+            var payload = new Dictionary<string, object>
+            {
+                { "max_tokens", 2048 },
+                { "system", config.SystemPrompt ?? "" },
+                {
+                    "messages", new object[]
+                    {
+                        new Dictionary<string, object>
+                        {
+                            { "role", "user" },
+                            { "content", strictUser }
+                        }
+                    }
+                }
+            };
+            string respJson = CallClaudeWithFallback(config.ClaudeModel, config.ClaudeApiKey.Trim(), payload);
+            return ExtractClaudeAnswer(respJson);
+        }
+
+        private static string SolveImageClaude(string b64Img, string imgMime, string userInstruction, AppConfig config)
+        {
+            var payload = new Dictionary<string, object>
+            {
+                { "max_tokens", 2048 },
+                { "system", config.SystemPrompt ?? "" },
+                {
+                    "messages", new object[]
+                    {
+                        new Dictionary<string, object>
+                        {
+                            { "role", "user" },
+                            {
+                                "content", new object[]
+                                {
+                                    new Dictionary<string, object>
+                                    {
+                                        { "type", "image" },
+                                        {
+                                            "source", new Dictionary<string, object>
+                                            {
+                                                { "type", "base64" },
+                                                { "media_type", imgMime },
+                                                { "data", b64Img }
+                                            }
+                                        }
+                                    },
+                                    new Dictionary<string, object>
+                                    {
+                                        { "type", "text" },
+                                        { "text", userInstruction }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+            string respJson = CallClaudeWithFallback(config.ClaudeModel, config.ClaudeApiKey.Trim(), payload);
+            return ExtractClaudeAnswer(respJson);
+        }
+
+        private static string CallClaudeWithFallback(string primaryModel, string apiKey, Dictionary<string, object> payloadObj)
+        {
+            string host = "api.anthropic.com";
+            string chosen = string.IsNullOrEmpty(primaryModel) ? ClaudeFallbackModel : primaryModel.Trim();
+            string url = string.Format("https://{0}/v1/messages", host);
+
+            payloadObj["model"] = chosen;
+            string jsonBody = CreateSerializer().Serialize(payloadObj);
+
+            try
+            {
+                return PostClaudeJson(url, host, apiKey, jsonBody);
+            }
+            catch (Exception)
+            {
+                if (!string.Equals(chosen, ClaudeFallbackModel, StringComparison.OrdinalIgnoreCase))
+                {
+                    payloadObj["model"] = ClaudeFallbackModel;
+                    string fallbackJson = CreateSerializer().Serialize(payloadObj);
+                    return PostClaudeJson(url, host, apiKey, fallbackJson);
+                }
+                throw;
+            }
+        }
+
+        private static string PostClaudeJson(string url, string host, string apiKey, string jsonBody)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "POST";
+            req.ContentType = "application/json; charset=utf-8";
+            req.Host = host;
+            req.Headers["x-api-key"] = apiKey;
+            req.Headers["anthropic-version"] = "2023-06-01";
+            req.Timeout = 25000;
+            req.ReadWriteTimeout = 25000;
+
+            byte[] bytes = Encoding.UTF8.GetBytes(jsonBody);
+            req.ContentLength = bytes.Length;
+
+            using (Stream reqStream = req.GetRequestStream())
+            {
+                reqStream.Write(bytes, 0, bytes.Length);
+            }
+
+            try
+            {
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    return reader.ReadToEnd();
+                }
+            }
+            catch (WebException wex)
+            {
+                if (wex.Response != null)
+                {
+                    using (StreamReader r = new StreamReader(wex.Response.GetResponseStream(), Encoding.UTF8))
+                    {
+                        string errBody = r.ReadToEnd();
+                        throw new Exception("Claude API Xətası: " + errBody);
+                    }
+                }
+                throw;
+            }
+        }
+
+        private static string ExtractClaudeAnswer(string json)
+        {
+            JavaScriptSerializer ser = CreateSerializer();
+            Dictionary<string, object> root = ser.Deserialize<Dictionary<string, object>>(json);
+            if (root == null || !root.ContainsKey("content"))
+            {
+                throw new Exception("Claude cavab qaytarmadı");
+            }
+
+            System.Collections.IEnumerable contentArr = root["content"] as System.Collections.IEnumerable;
+            if (contentArr == null)
+            {
+                throw new Exception("Claude məzmunu boşdur");
+            }
+
+            StringBuilder sb = new StringBuilder();
+            foreach (object item in contentArr)
+            {
+                Dictionary<string, object> block = item as Dictionary<string, object>;
+                if (block != null && block.ContainsKey("text"))
+                {
+                    sb.Append(block["text"].ToString());
+                }
+            }
+
+            string result = sb.ToString().Trim();
+            if (string.IsNullOrEmpty(result))
+            {
+                throw new Exception("Claude boş cavab verdi");
             }
             return result;
         }
